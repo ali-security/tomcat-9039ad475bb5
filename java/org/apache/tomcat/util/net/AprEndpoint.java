@@ -2369,7 +2369,6 @@ public class AprEndpoint extends AbstractEndpoint<Long,Long> implements SNICallB
         private final ByteBuffer sslOutputBuffer;
 
         private final Object closedLock = new Object();
-        private volatile boolean closed = false;
 
         // This field should only be used by Poller#run()
         private int pollerFlags = 0;
@@ -2471,7 +2470,7 @@ public class AprEndpoint extends AbstractEndpoint<Long,Long> implements SNICallB
 
 
         private int fillReadBuffer(boolean block, ByteBuffer to) throws IOException {
-            if (closed) {
+            if (isClosed()) {
                 throw new IOException(sm.getString("socket.apr.closed", getSocket()));
             }
 
@@ -2572,18 +2571,8 @@ public class AprEndpoint extends AbstractEndpoint<Long,Long> implements SNICallB
             Lock lock = getLock();
             lock.lock();
             try {
-                getEndpoint().getHandler().release(this);
-                synchronized (closedLock) {
-                    // APR typically crashes if the same socket is closed twice so
-                    // make sure that doesn't happen.
-                    if (closed) {
-                        return;
-                    }
-                    closed = true;
-                    if (sslOutputBuffer != null) {
-                        ByteBufferUtils.cleanDirectBuffer(sslOutputBuffer);
-                    }
-                    ((AprEndpoint) getEndpoint()).getPoller().close(getSocket().longValue());
+                if (closed.compareAndSet(false, true)) {
+                    doClose();
                 }
             } finally {
                 lock.unlock();
@@ -2592,9 +2581,25 @@ public class AprEndpoint extends AbstractEndpoint<Long,Long> implements SNICallB
 
 
         @Override
-        public boolean isClosed() {
+        protected void doClose() {
+            try {
+                getEndpoint().getHandler().release(this);
+            } catch (Throwable e) {
+                ExceptionUtils.handleThrowable(e);
+                if (log.isDebugEnabled()) {
+                    log.error(sm.getString("endpoint.debug.handlerRelease"), e);
+                }
+            }
+            socketBufferHandler = SocketBufferHandler.EMPTY;
+            nonBlockingWriteBuffer.clear();
+            // APR typically crashes if the same socket is closed twice. The
+            // closed flag in SocketWrapperBase ensures that this method is
+            // only called once.
             synchronized (closedLock) {
-                return closed;
+                if (sslOutputBuffer != null) {
+                    ByteBufferUtils.cleanDirectBuffer(sslOutputBuffer);
+                }
+                ((AprEndpoint) getEndpoint()).getPoller().close(getSocket().longValue());
             }
         }
 
@@ -2652,7 +2657,7 @@ public class AprEndpoint extends AbstractEndpoint<Long,Long> implements SNICallB
 
         @Override
         protected void doWrite(boolean block, ByteBuffer from) throws IOException {
-            if (closed) {
+            if (isClosed()) {
                 throw new IOException(sm.getString("socket.apr.closed", getSocket()));
             }
 
@@ -2753,7 +2758,7 @@ public class AprEndpoint extends AbstractEndpoint<Long,Long> implements SNICallB
         public void registerReadInterest() {
             // Make sure an already closed socket is not added to the poller
             synchronized (closedLock) {
-                if (closed) {
+                if (isClosed()) {
                     return;
                 }
                 Poller p = ((AprEndpoint) getEndpoint()).getPoller();
@@ -2768,7 +2773,7 @@ public class AprEndpoint extends AbstractEndpoint<Long,Long> implements SNICallB
         public void registerWriteInterest() {
             // Make sure an already closed socket is not added to the poller
             synchronized (closedLock) {
-                if (closed) {
+                if (isClosed()) {
                     return;
                 }
                 ((AprEndpoint) getEndpoint()).getPoller().add(
@@ -2795,7 +2800,7 @@ public class AprEndpoint extends AbstractEndpoint<Long,Long> implements SNICallB
             Lock lock = getLock();
             lock.lock();
             try {
-                if (closed) {
+                if (isClosed()) {
                     return;
                 }
                 long socket = getSocket().longValue();
@@ -2814,7 +2819,7 @@ public class AprEndpoint extends AbstractEndpoint<Long,Long> implements SNICallB
             Lock lock = getLock();
             lock.lock();
             try {
-                if (closed) {
+                if (isClosed()) {
                     return;
                 }
                 long socket = getSocket().longValue();
@@ -2836,7 +2841,7 @@ public class AprEndpoint extends AbstractEndpoint<Long,Long> implements SNICallB
             Lock lock = getLock();
             lock.lock();
             try {
-                if (closed) {
+                if (isClosed()) {
                     return;
                 }
                 long socket = getSocket().longValue();
@@ -2856,7 +2861,7 @@ public class AprEndpoint extends AbstractEndpoint<Long,Long> implements SNICallB
             Lock lock = getLock();
             lock.lock();
             try {
-                if (closed) {
+                if (isClosed()) {
                     return;
                 }
                 long socket = getSocket().longValue();
@@ -2875,7 +2880,7 @@ public class AprEndpoint extends AbstractEndpoint<Long,Long> implements SNICallB
             Lock lock = getLock();
             lock.lock();
             try {
-                if (closed) {
+                if (isClosed()) {
                     return;
                 }
                 long socket = getSocket().longValue();
@@ -2894,7 +2899,7 @@ public class AprEndpoint extends AbstractEndpoint<Long,Long> implements SNICallB
             Lock lock = getLock();
             lock.lock();
             try {
-                if (closed) {
+                if (isClosed()) {
                     return;
                 }
                 long socket = getSocket().longValue();
@@ -2980,7 +2985,7 @@ public class AprEndpoint extends AbstractEndpoint<Long,Long> implements SNICallB
 
         String getSSLInfoS(int id) {
             synchronized (closedLock) {
-                if (closed) {
+                if (isClosed()) {
                     return null;
                 }
                 try {
@@ -2993,7 +2998,7 @@ public class AprEndpoint extends AbstractEndpoint<Long,Long> implements SNICallB
 
         int getSSLInfoI(int id) {
             synchronized (closedLock) {
-                if (closed) {
+                if (isClosed()) {
                     return 0;
                 }
                 try {
@@ -3006,7 +3011,7 @@ public class AprEndpoint extends AbstractEndpoint<Long,Long> implements SNICallB
 
         byte[] getSSLInfoB(int id) {
             synchronized (closedLock) {
-                if (closed) {
+                if (isClosed()) {
                     return null;
                 }
                 try {
